@@ -1,0 +1,165 @@
+name: Sync upstream mirror
+
+# Pulls every new commit, tag and published release (with its files) from the original
+# repository into this private mirror. If the upstream is deleted or turned private the
+# fetch fails and the mirror stays exactly as it is - nothing already mirrored is lost,
+# and no release or file is ever deleted from the mirror.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM: https://github.com/coflyn/Motive.git
+      UPSTREAM_REPO: coflyn/Motive
+    steps:
+      - name: Checkout mirror
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream and update main
+        run: |
+          set -euo pipefail
+          git config user.name "Motive mirror"
+          git config user.email "mirror@users.noreply.github.com"
+
+          git remote add upstream "$UPSTREAM" 2>/dev/null || git remote set-url upstream "$UPSTREAM"
+          if ! git fetch --prune --tags upstream "+refs/heads/*:refs/remotes/upstream/*"; then
+            echo "::warning::Could not fetch upstream ($UPSTREAM). The mirror is unchanged and still holds everything mirrored so far."
+            exit 0
+          fi
+
+          UP=$(git rev-parse refs/remotes/upstream/main)
+          LAST=$(cat .mirror/upstream-sha 2>/dev/null || echo "")
+          echo "upstream main: $UP (last mirrored: ${LAST:-unknown})"
+
+          if [ "$UP" = "$LAST" ]; then
+            echo "Up to date."
+            git push origin --tags || true
+            exit 0
+          fi
+
+          if [ -n "$LAST" ] && ! git merge-base --is-ancestor "$LAST" "$UP"; then
+            echo "::error::HISTORY REWRITE: upstream main is not a fast-forward of the last mirrored commit $LAST. Mirror left untouched on purpose."
+            exit 1
+          fi
+
+          cp .github/workflows/sync-upstream.yml /tmp/sync-upstream.yml
+
+          git checkout -B main "$UP"
+          mkdir -p .github/workflows .mirror
+          cp /tmp/sync-upstream.yml .github/workflows/sync-upstream.yml
+          echo "$UP" > .mirror/upstream-sha
+          git add -A
+          git commit -q -m "mirror: sync upstream to $UP"
+          git push --force-with-lease origin main
+
+          for b in $(git for-each-ref --format='%(refname:strip=3)' refs/remotes/upstream); do
+            [ "$b" = "main" ] && continue
+            [ "$b" = "HEAD" ] && continue
+            git push origin "refs/remotes/upstream/$b:refs/heads/$b" || echo "::warning::could not mirror branch $b"
+          done
+
+          git push origin --tags || echo "::warning::could not push all tags (a tag may have moved upstream)"
+
+      - name: Mirror releases and their files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          MIRROR="$GITHUB_REPOSITORY"
+          mkdir -p /tmp/dl
+
+          if ! gh release list --repo "$UPSTREAM_REPO" --limit 300 --json tagName > /tmp/up-releases.json; then
+            echo "::warning::Could not list upstream releases. Nothing in the mirror was touched."
+            exit 0
+          fi
+
+          echo "upstream releases: $(jq 'length' /tmp/up-releases.json)"
+
+          while read -r tag; do
+            [ -z "$tag" ] && continue
+            echo "== release $tag"
+
+            if ! git rev-parse --verify --quiet "refs/tags/$tag" > /dev/null; then
+              echo "::warning::release $tag has no tag in the mirror yet; skipping its files this run"
+              continue
+            fi
+
+            gh release view "$tag" --repo "$UPSTREAM_REPO" \
+              --json name,body,isPrerelease,tagName,assets > /tmp/rel.json
+
+            if gh release view "$tag" --repo "$MIRROR" --json assets -q '.assets[].name' > /tmp/have.txt 2>/dev/null; then
+              echo "   release exists in mirror"
+            else
+              echo "   creating release in mirror"
+              jq -r '.body // ""' /tmp/rel.json > /tmp/body.md
+              NAME=$(jq -r '.name // ""' /tmp/rel.json)
+              ARGS=(--title "$NAME" --notes-file /tmp/body.md)
+              [ "$(jq -r '.isPrerelease' /tmp/rel.json)" = "true" ] && ARGS+=(--prerelease)
+              gh release create "$tag" --repo "$MIRROR" "${ARGS[@]}"
+              : > /tmp/have.txt
+            fi
+
+            while read -r asset; do
+              [ -z "$asset" ] && continue
+              if grep -qxF "$asset" /tmp/have.txt; then
+                echo "   have $asset"
+                continue
+              fi
+              echo "   downloading $asset"
+              if ! gh release download "$tag" --repo "$UPSTREAM_REPO" --pattern "$asset" --dir /tmp/dl --clobber; then
+                echo "::warning::could not download $asset from upstream"
+                continue
+              fi
+              SIZE=$(stat -c %s "/tmp/dl/$asset" 2>/dev/null || echo 0)
+              if [ "$SIZE" -gt 2147483647 ]; then
+                echo "::warning::$asset is over GitHub's 2 GB per-file limit; it is not stored"
+                rm -f "/tmp/dl/$asset"
+                continue
+              fi
+              echo "   uploading $asset ($SIZE bytes)"
+              gh release upload "$tag" "/tmp/dl/$asset" --repo "$MIRROR" \
+                || echo "::warning::upload failed for $asset"
+              rm -f "/tmp/dl/$asset"
+            done < <(jq -r '.assets[].name' /tmp/rel.json)
+          done < <(jq -r '.[].tagName' /tmp/up-releases.json)
+
+          echo "mirror releases now:"
+          gh release list --repo "$MIRROR" --limit 300 --json tagName,isPrerelease \
+            | jq -r '.[].tagName' | while read -r t; do
+                gh release view "$t" --repo "$MIRROR" --json tagName,isPrerelease,assets \
+                  | jq -r '" \(.tagName) prerelease=\(.isPrerelease) assets=\(.assets|length) bytes=\(([.assets[].size]|add) // 0)"'
+              done
+
+      - name: Keep the upstream release CI switched off here
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Upstream's Release workflow builds signed apps from their own secrets and
+          # would run on every mirrored version tag. It cannot succeed here, so keep it off.
+          curl -sS -o /dev/null -w '%{http_code}\n' -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/disable" || true
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### Mirror state" >> "$GITHUB_STEP_SUMMARY"
+          echo "- upstream main: $(git rev-parse refs/remotes/upstream/main 2>/dev/null || echo unknown)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- last mirrored: $(cat .mirror/upstream-sha 2>/dev/null || echo unknown)" >> "$GITHUB_STEP_SUMMARY"
