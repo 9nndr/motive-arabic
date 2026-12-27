@@ -721,18 +721,24 @@ class Viewer {
   }
 
   /// AM's `boundsAtTime` of the layer at [path] at [ms]: `[left, top, right, bottom]` in the
-  /// scene holding it.
-  Future<List<double>> bounds(List<int> path, int ms) {
+  /// scene holding it. `unit` is set for a layer scaled to nothing: a scale to size it from and
+  /// its width and height there, `[sx, sy, w, h]`.
+  Future<({List<double> box, List<double>? unit})> bounds(
+    List<int> path,
+    int ms,
+  ) {
     final address = _address, text = jsonEncode(path);
     return Isolate.run(() {
       final p = text.toNativeUtf8();
       try {
-        return [
-          for (final n
-              in _take(_bounds(Pointer.fromAddress(address), p, ms))['bounds']
-                  as List)
-            (n as num).toDouble(),
+        final r = _take(_bounds(Pointer.fromAddress(address), p, ms));
+        List<double> list(Object? l) => [
+          for (final n in l as List) (n as num).toDouble(),
         ];
+        return (
+          box: list(r['bounds']),
+          unit: r['unit'] == null ? null : list(r['unit']),
+        );
       } finally {
         malloc.free(p);
       }

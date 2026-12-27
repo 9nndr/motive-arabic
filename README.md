@@ -7,7 +7,7 @@ timeline, and saves them in a form Alight Motion can open again.
 Motive is an independent project. It is not made, endorsed or supported by
 Alight Creative, the makers of Alight Motion.
 
-It is at version 0.1.0. Expect bugs, and keep a backup of projects you care
+It is at version 0.1.1. Expect bugs, and keep a backup of projects you care
 about (Settings > Backup & Restore).
 
 ## What it does

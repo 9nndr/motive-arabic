@@ -807,6 +807,29 @@ impl Renderer {
         Err("empty path".into())
     }
 
+    /// For a layer whose own scale is nothing on an axis, a scale it can be sized from and its
+    /// bounds' width and height at that scale: `[sx, sy, w, h]`. None while both axes show.
+    pub fn unit_size(&self, scene: &Scene, assets: &Assets, path: &[i64], time_ms: i64) -> Result<Option<[f32; 4]>, String> {
+        let (id, parent) = path.split_last().ok_or("empty path")?;
+        let holder = scene_at(scene, parent)?;
+        let i = holder.elements.iter().position(|x| x.id == *id).ok_or(format!("no layer {id}"))?;
+        let t = &holder.elements[i].transform;
+        let scale = t.scale.at(&Env::for_element(&holder.elements[i], time_ms, scene.fphs));
+        // Below this the bounds, f32 around the layer's place, no longer tell the size.
+        let gone = scale.map(|s| s.abs() < 1e-5);
+        let larger = scale[0].abs().max(scale[1].abs());
+        let unit = match gone {
+            [false, false] => return Ok(None),
+            [true, true] if larger > 0.0 => scale.map(|s| s / larger),
+            _ => [0, 1].map(|n| if gone[n] { 1.0 } else { scale[n] }),
+        };
+        let mut holder = holder.clone();
+        holder.elements[i].transform.scale = Keyable::constant(unit);
+        let at = At { ms: time_ms, fphs: holder.fphs, root_fphs: scene.fphs, nested: !parent.is_empty(), cameras: true };
+        let b = bounds_at(&holder, i, assets, at);
+        Ok(Some([unit[0], unit[1], b[2] - b[0], b[3] - b[1]]))
+    }
+
     /// `SceneElementKt.hitTestAtTime` over the layers of the scene at `parent` (group ids from the
     /// root; empty for the root): the ids, bottom first, of those running at `time_ms` whose
     /// shape outline (shapes) or bounds (other drawn layers) holds the point (`x`, `y`) of that

@@ -340,6 +340,39 @@ fn viewer_aligns_layers_by_their_rendered_bounds() {
 }
 
 #[test]
+fn viewer_measures_a_layer_scaled_to_nothing() {
+    use am_render::ffi::*;
+    use std::ffi::{CStr, CString};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/extracted/assets");
+    if !dir.exists() {
+        return;
+    }
+    let json = |p: *mut std::ffi::c_char| unsafe {
+        let v: serde_json::Value = serde_json::from_str(CStr::from_ptr(p).to_str().unwrap()).unwrap();
+        am_render_string_free(p);
+        v
+    };
+    // 200x100 at scale 1.
+    let src = br##"<scene width="1080" height="1080" fps="30" bgcolor="#ff000000"><shape id="1" startTime="0" endTime="1000" fillType="color" s=".rect">
+      <transform><location value="540.0,540.0,0.0" /></transform><property name="size" type="vec2" value="100.0,50.0" /></shape></scene>"##;
+    let assets = CString::new(dir.to_str().unwrap()).unwrap();
+    let mut viewer = std::ptr::null_mut();
+    assert_eq!(json(unsafe { am_viewer_open(src.as_ptr(), src.len(), assets.as_ptr(), std::ptr::null(), &mut viewer) })["ok"], true);
+    let path = CString::new("[1]").unwrap();
+    let unit = |scale: &str| {
+        let op = CString::new(format!(r#"{{"op":"set_value","path":[1],"prop":"scale","value":[{scale}]}}"#)).unwrap();
+        assert_eq!(json(unsafe { am_viewer_apply(viewer, op.as_ptr()) })["ok"], true);
+        json(unsafe { am_viewer_bounds(viewer, path.as_ptr(), 0) })["unit"].clone()
+    };
+    assert_eq!(unit("0.5,0.5"), serde_json::Value::Null);
+    assert_eq!(unit("0,0"), serde_json::json!([1.0, 1.0, 200.0, 100.0]));
+    // The sides keep their proportion while there is one, and a side with a size keeps it.
+    assert_eq!(unit("0.0000001,-0.0000002"), serde_json::json!([0.5, -1.0, 100.0, 100.0]));
+    assert_eq!(unit("0,3"), serde_json::json!([1.0, 3.0, 200.0, 300.0]));
+    unsafe { am_viewer_close(viewer) };
+}
+
+#[test]
 fn viewer_drags_a_shape_handle() {
     use am_render::ffi::*;
     use std::ffi::{CStr, CString};

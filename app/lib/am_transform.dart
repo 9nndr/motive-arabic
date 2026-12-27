@@ -461,3 +461,27 @@ class _RotatePainter extends CustomPainter {
   @override
   bool shouldRepaint(_RotatePainter old) => old.angle != angle;
 }
+
+/// The scale that gives a layer scaled to nothing [d] px more on [side] (0 the width, 1 the
+/// height, null the larger one), both sides together under [lock]. Null when the side has a
+/// size, which the scale can then be multiplied from. [unit] is Viewer.bounds' and [w] x [h]
+/// the bounds now, borders included.
+List<double>? amScaleFromNothing(
+  List<double> scale,
+  List<double>? unit,
+  double w,
+  double h,
+  double d, {
+  required bool lock,
+  int? side,
+}) {
+  bool gone(int i) => scale[i].abs() < 1e-5;
+  if (unit == null) return null;
+  if (!(lock ? gone(0) && gone(1) : gone(side!))) return null;
+  final full = [unit[2] - w, unit[3] - h];
+  final i = side ?? (full[1] > full[0] ? 1 : 0);
+  if (full[i] <= 0) return scale;
+  final f = math.max(0.0, d) / full[i];
+  if (lock) return [unit[0] * f, unit[1] * f];
+  return [...scale]..[i] = unit[i] * f;
+}

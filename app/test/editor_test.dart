@@ -112,6 +112,47 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets('a layer scaled down to nothing can be made larger again', (
+    t,
+  ) async {
+    final kept = <String>[];
+    await open(
+      t,
+      // The rect is 20 x 20 at scale 1.
+      scene(
+        '<shape id="1" label="box" startTime="0" endTime="1000" s=".rect">'
+        '<transform><location value="20.0,10.0,0.0" />'
+        '<scale value="0.000000,0.000000" /></transform>'
+        '<property name="size" type="vec2" value="10.0,10.0" /></shape>',
+      ),
+      onChanged: (xml) async => kept.add(utf8.decode(xml)),
+    );
+    await settle(t, () => tip('Hide'));
+    await tapFirstBar(t);
+    await t.tap(find.byTooltip('Move & Transform'));
+    await t.pump();
+    await t.tap(find.byTooltip('Scale'));
+    await settle(t, () => shows('0.0'));
+    await t.tap(find.text('0.0').first);
+    await answer(t, '30');
+    bool has(String scale) =>
+        kept.isNotEmpty && kept.last.contains('<scale value="$scale" />');
+    await settle(t, () => has('1.500000,1.500000'));
+
+    // The spinner, too, by whole pixels.
+    await settle(t, () => shows('30.0'));
+    await t.tap(find.text('30.0').first);
+    await answer(t, '0');
+    await settle(t, () => has('0.000000,0.000000') && shows('0.0'));
+    await t.drag(find.byType(AmValueSpinner), const Offset(-60, 0));
+    await settle(t, () => !has('0.000000,0.000000'));
+    await t.pump(const Duration(milliseconds: 400));
+    final scale = RegExp(r'<scale value="([\d.]+),\1" />');
+    final grown = double.parse(scale.firstMatch(kept.last)!.group(1)!);
+    expect(grown, greaterThan(0));
+    expect(grown * 20, closeTo((grown * 20).round(), 1e-3));
+  });
+
   testWidgets('adds, edits, keyframes, undoes and saves a layer', (t) async {
     String? saved;
     final kept = <String>[];

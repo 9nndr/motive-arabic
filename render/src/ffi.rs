@@ -513,7 +513,8 @@ pub unsafe extern "C" fn am_viewer_beats(viewer: *mut Viewer, uri: *const c_char
 }
 
 /// The bounds of the layer at `path` (a JSON array of ids) at `t_ms`, as AM's `boundsAtTime`
-/// gives them: `bounds` is `[left, top, right, bottom]` in the scene holding the layer.
+/// gives them: `bounds` is `[left, top, right, bottom]` in the scene holding the layer, and
+/// `unit` is `Renderer::unit_size` (null while the layer has a size).
 ///
 /// # Safety
 /// `viewer` comes from `am_viewer_open` and is not closed; `path` is null or NUL-terminated.
@@ -526,10 +527,11 @@ pub unsafe extern "C" fn am_viewer_bounds(viewer: *mut Viewer, path: *const c_ch
     let (v, path) = (unsafe { lock(viewer) }, unsafe { CStr::from_ptr(path) }.to_string_lossy());
     let value = catch_unwind(AssertUnwindSafe(|| {
         let path: Vec<i64> = serde_json::from_str(&path).map_err(|e| e.to_string())?;
-        v.renderer.bounds(&v.project.scene, &v.assets, &path, t_ms)
+        let bounds = v.renderer.bounds(&v.project.scene, &v.assets, &path, t_ms)?;
+        Ok::<_, String>((bounds, v.renderer.unit_size(&v.project.scene, &v.assets, &path, t_ms)?))
     }));
     to_c(match value {
-        Ok(Ok(b)) => json!({ "ok": true, "bounds": b }),
+        Ok(Ok((b, unit))) => json!({ "ok": true, "bounds": b, "unit": unit }),
         Ok(Err(e)) => error(e),
         Err(_) => error("internal error"),
     })
